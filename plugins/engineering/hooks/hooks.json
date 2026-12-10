@@ -1,0 +1,7 @@
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      { "hooks": [{ "type": "command", "command": "nu \"${CLAUDE_PLUGIN_ROOT}/skills/grilling/scripts/answers.nu\"" }] }
+    ]
+  }
+}

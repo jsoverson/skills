@@ -1,4 +1,6 @@
-# Pure functions over a parsed grilling session record (the output of `open session.toml`).
+#!/usr/bin/env nu
+
+# Pure functions over a parsed grilling session record (the output of `open session.json`).
 
 const KEYWORDS = [superseded reask]
 
@@ -12,19 +14,31 @@ def str-or-empty []: any -> string {
   if $in == null { "" } else { $in | into string }
 }
 
-# Status derived from choice, note, and dropped.
-# One of: open, accepted, answered, superseded, reask, dropped.
-export def status []: record -> string {
+# Status from the user's fields alone: open, accepted, answered, superseded, or reask.
+def answer-status []: record -> string {
   let q = $in
   let choice = ($q.choice? | str-or-empty)
   let note = ($q.note? | str-or-empty)
   match $choice {
     "superseded" => "superseded"
     "reask" => "reask"
-    "" => {
-      if $note != "" { "answered" } else if ($q.dropped? | str-or-empty) != "" { "dropped" } else { "open" }
-    }
+    "" => { if $note != "" { "answered" } else { "open" } }
     _ => "accepted"
+  }
+}
+
+# Status derived from choice, note, and the agent's dropped and overridden_by.
+# One of: open, accepted, answered, superseded, reask, dropped, overridden.
+# A user answer wins over dropped; overridden_by wins over an accepted or answered question.
+export def status []: record -> string {
+  let q = $in
+  let base = ($q | answer-status)
+  if $base == "open" and ($q.dropped? | str-or-empty) != "" {
+    "dropped"
+  } else if $base in [accepted answered] and ($q.overridden_by? | str-or-empty) != "" {
+    "overridden"
+  } else {
+    $base
   }
 }
 
@@ -48,10 +62,37 @@ export def questions []: record -> table {
         note: ($q.note? | str-or-empty)
         dropped: ($q.dropped? | str-or-empty)
         replaces: ($q.replaces? | str-or-empty)
+        overridden_by: ($q.overridden_by? | str-or-empty)
       }
       $row | insert status ($row | status)
     }
   | sort-by n
+}
+
+# The highest round number in the session; 0 when it has none.
+export def latest-round []: record -> int {
+  $in.round? | default {} | columns | into int | append 0 | math max
+}
+
+# The session with a round added, numbered one past the latest.
+export def add-round [decides: string]: record -> record {
+  let doc = $in
+  $doc | upsert round ($doc.round? | default {} | insert (($doc | latest-round) + 1 | into string) {decides: $decides})
+}
+
+# The id the next question gets.
+export def next-id []: record -> string {
+  $"Q(($in | questions | length) + 1)"
+}
+
+# The session with `items` added as the next questions, in order, in `round`. An item holds the
+# agent's fields; the user's `choice` and `note` are added empty whatever the item says.
+export def add-questions [round: int, items: list<record>]: record -> record {
+  let doc = $in
+  let first = (($doc | questions | length) + 1)
+  $items | enumerate | reduce --fold $doc {|e, acc|
+    $acc | insert $"Q($first + $e.index)" ({round: $round} | merge $e.item | merge {choice: "", note: ""})
+  }
 }
 
 # Validation errors for a session record, one string per error. Empty when valid.
@@ -89,6 +130,17 @@ export def validate []: record -> list<string> {
       (if $q.replaces != "" and $q.replaces in $ids and ($qs | where id == $q.replaces | first | get choice) != "reask" {
         $"replaces '($q.replaces)', which is not marked reask"
       })
+      (if $q.overridden_by != "" and $q.status != "overridden" {
+        "overridden_by is only for an accepted or answered question; use dropped on an open one"
+      })
+      (if $q.overridden_by != "" and $q.overridden_by not-in $ids { $"overridden_by '($q.overridden_by)' does not exist" })
+      (if $q.overridden_by != "" and $q.overridden_by in $ids and ($q.overridden_by | qnum) <= $q.n {
+        $"overridden_by '($q.overridden_by)' must be a later question"
+      })
+      (if $q.overridden_by != "" and $q.overridden_by in $ids
+        and ($qs | where id == $q.overridden_by | first | get status) not-in [accepted answered overridden] {
+        $"overridden_by '($q.overridden_by)', which has no answer"
+      })
     ]
     | flatten
     | compact
@@ -115,22 +167,32 @@ def digest-line []: record -> string {
   }
 }
 
-# Compact answer list: one line per answered question, then open and dropped ids.
+def id-list [label: string, items: list<string>]: nothing -> list<string> {
+  if ($items | is-empty) { [] } else { [$"($label): ($items | str join ', ')"] }
+}
+
+def with-reason [reason: string]: string -> string {
+  if $reason == "" { $in } else { $"($in) (char lparen)($reason)(char rparen)" }
+}
+
+# The answers in force: one line per accepted, answered, or reask question. Questions that no
+# longer decide anything (superseded, overridden, dropped) shrink to ids, so a reversed answer
+# is not repeated as if it still held. Open questions are left out: the digest reports answers,
+# and whether anything is still undecided is the agent's call.
 export def digest []: record -> string {
   let qs = ($in | questions)
-  let answered = ($qs | where status not-in [open dropped] | each { digest-line })
-  let open = ($qs | where status == open | get id)
-  let dropped = ($qs | where status == dropped | each {|q| $"($q.id) (char lparen)($q.dropped)(char rparen)" })
+  let current = ($qs | where status in [accepted answered reask] | each { digest-line })
   [
-    ...$answered
-    $"open: (if ($open | is-empty) { 'none' } else { $open | str join ', ' })"
-    ...(if ($dropped | is-empty) { [] } else { [$"dropped: ($dropped | str join ', ')"] })
+    ...$current
+    ...(id-list superseded ($qs | where status == superseded | each {|q| $q.id | with-reason ($q.note | lines | str join ' ') }))
+    ...(id-list overridden ($qs | where status == overridden | each {|q| $"($q.id) by ($q.overridden_by)" }))
+    ...(id-list dropped ($qs | where status == dropped | each {|q| $q.id | with-reason $q.dropped }))
   ] | str join "\n"
 }
 
 # Order for the review table: open first, dropped last, then by id.
 export def review-order []: table -> list<string> {
-  let rank = {open: 0, reask: 1, answered: 1, accepted: 1, superseded: 1, dropped: 2}
+  let rank = {open: 0, reask: 1, answered: 1, accepted: 1, superseded: 1, overridden: 2, dropped: 2}
   $in | sort-by {|q| [($rank | get $q.status) $q.n] } | get id
 }
 
@@ -148,24 +210,50 @@ export def answer-for [action: string, value?: string]: record -> any {
   }
 }
 
-# Preview text for one question row.
+const STATUS_STYLE = {
+  open: {icon: "🟡", color: yellow}
+  accepted: {icon: "✅", color: green}
+  answered: {icon: "📝", color: green_bold}
+  reask: {icon: "🔁", color: cyan}
+  superseded: {icon: "⏩", color: magenta}
+  overridden: {icon: "🔀", color: blue}
+  dropped: {icon: "🚫", color: dark_gray}
+}
+
+def paint [color: string]: string -> string {
+  $"(ansi $color)($in)(ansi reset)"
+}
+
+# Preview text for one question row, with ANSI colors. ✅ marks the answer in force: the chosen
+# rec (green), or the note when the user wrote their own. `*` marks the agent's recommendation,
+# yellow italic while it is not the choice.
 export def preview []: record -> string {
   let q = $in
+  let rule = ("" | fill -c "─" -w 32 | paint dark_gray)
+  let style = ($STATUS_STYLE | get $q.status)
   let recs = ($q.recs | transpose letter text | each {|r|
-    let mark = (if $r.letter == $q.choice { ">" } else { " " })
     let star = (if $r.letter == $q.recommended { "*" } else { " " })
-    $"($mark)($star)($r.letter)) ($r.text)"
+    let line = $"($star)($r.letter)) ($r.text)"
+    if $r.letter == $q.choice {
+      $"✅ ($line)" | paint green
+    } else if $r.letter == $q.recommended {
+      $"   ($line)" | paint yellow_italic
+    } else {
+      $"   ($line)"
+    }
   })
+  let picked = (if $q.choice in [superseded reask ""] { "" } else { $" [($q.choice)]" })
   [
-    $"($q.id), round ($q.round): ($q.title)"
-    ""
+    ($"❓ ($q.id), round ($q.round): ($q.title)" | paint attr_bold)
+    $rule
     ($q.body | str trim)
     ""
     ...$recs
-    ""
-    $"status: ($q.status)(if $q.choice in [superseded reask] { '' } else if $q.choice != '' { $' [($q.choice)]' } else { '' })"
-    ...(if $q.note == "" { [] } else { [$"note: ($q.note)"] })
+    $rule
+    $"status: ($'($style.icon) ($q.status)($picked)' | paint $style.color)"
+    ...(if $q.note == "" { [] } else if $q.status == "answered" { [($"✅ note: ($q.note)" | paint green_bold)] } else { [$"note: ($q.note)"] })
     ...(if $q.dropped == "" { [] } else { [$"dropped: ($q.dropped)"] })
     ...(if $q.replaces == "" { [] } else { [$"replaces: ($q.replaces)"] })
+    ...(if $q.overridden_by == "" { [] } else { [$"overridden by: ($q.overridden_by)"] })
   ] | str join "\n"
 }

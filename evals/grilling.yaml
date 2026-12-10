@@ -42,12 +42,12 @@ tests:
       - type: javascript
         value: file://assertions/grilling.cjs:newSessionValid
       - type: llm-rubric
-        value: The response gives a .toml file path under docs/questioning, a count of questions, and a command that runs review.nu on that file. It does not list the questions or recommendations in the reply.
+        value: The response gives a .json file path under docs/questioning, a count of questions, and a command that runs review.nu on that file. It does not list the questions or recommendations in the reply.
 
   # Parsing: automated. The work dir holds the fixture, answered through round 1.
   - description: done on an answered round keeps answers and re-asks reask questions
     vars:
-      task: "Use the grilling skill. I'm done answering round 1 of docs/questioning/cache-layer.toml. Write round 2."
+      task: "Use the grilling skill. I'm done answering round 1 of docs/questioning/cache-layer.json. Write round 2."
     assert:
       - type: skill-used
         value: engineering:grilling

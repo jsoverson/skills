@@ -7,8 +7,8 @@ const { execFileSync } = require('node:child_process');
 const WORK = path.resolve(__dirname, '../.work/grilling');
 const QDIR = path.join(WORK, 'docs/questioning');
 const SCRIPTS = path.resolve(__dirname, '../../plugins/engineering/skills/grilling/scripts');
-const FIXTURE = 'cache-layer.toml';
-const FIXTURE_SOURCE = path.join(SCRIPTS, 'fixtures/answered.toml');
+const FIXTURE = 'cache-layer.json';
+const FIXTURE_SOURCE = path.join(SCRIPTS, 'fixtures/answered.json');
 
 const nu = (script, ...args) =>
   execFileSync('nu', [path.join(SCRIPTS, script), ...args], { encoding: 'utf8', stdio: 'pipe' });
@@ -19,8 +19,8 @@ const nuJson = (expr, file) =>
 // The session file named in the agent's reply, resolved against the work dir.
 // Returns an error string when the reply names no file, or one outside the work dir.
 const sessionFrom = (output) => {
-  const named = String(output).match(/[\w./-]*docs\/questioning\/[\w.-]+\.toml/);
-  if (!named) return { error: 'reply names no docs/questioning/*.toml file' };
+  const named = String(output).match(/[\w./-]*docs\/questioning\/[\w.-]+\.json/);
+  if (!named) return { error: 'reply names no docs/questioning/*.json file' };
   const file = path.resolve(WORK, named[0]);
   if (!file.startsWith(QDIR + path.sep)) return { error: `file is outside the work dir: ${file}` };
   if (!fs.existsSync(file)) return { error: `file does not exist: ${file}` };
