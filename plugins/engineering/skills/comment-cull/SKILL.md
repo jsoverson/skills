@@ -1,6 +1,6 @@
 ---
 name: comment-cull
-description: Refine or remove code comments
+description: Use when you need to review code comments
 ---
 
 Review code comments or comment proposals according to the guidelines below.
